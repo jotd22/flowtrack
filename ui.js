@@ -661,7 +661,7 @@ function openTx(id) {
     <dt>Balance after</dt><dd>${t.balanceAfter == null ? '—' : money(t.balanceAfter, t.currency)}</dd>
     <dt>Date / time</dt><dd>${esc(t.date || '—')} ${esc(t.time || '')} ${t.dateSource === 'received' ? '<span class="small mut">(when received; not in message)</span>' : ''}</dd>
     <dt>Reference</dt><dd>${esc(t.reference || '—')}</dd>
-    <dt>Account</dt><dd>${esc(acctName(t.accountId))}</dd>
+    <dt>Account</dt><dd><select data-act="moveTx" data-id="${esc(t.id)}" style="min-height:36px;padding:4px 8px">${core.accounts().map(a => `<option value="${esc(a.id)}" ${a.id === t.accountId ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></dd>
     ${t.counterpartyId ? `<dt>Merchant / recipient ID</dt><dd>${esc(t.counterpartyId)}</dd>` : ''}
     ${t.details && t.details.plate ? `<dt>Vehicle plate</dt><dd>${esc(t.details.plate)}</dd>` : ''}
     ${t.details && t.details.goods ? `<dt>Purchased</dt><dd>${esc(t.details.goods)}</dd>` : ''}
@@ -745,7 +745,7 @@ PAGES.accounts = () => `<div class="top"><h1>Accounts</h1></div>
    <div class="kpis" style="margin:10px 0 6px"><div class="kpi"><span>Bank-reported balance</span><b>${money(b.reported, a.currency)}</b><span>${esc(b.reportedAt || 'no balance in messages yet')}</span></div>
     <div class="kpi"><span>Calculated balance</span><b>${money(b.calculated, a.currency)}</b><span>opening ${money(a.openingBalance, a.currency)}${a.openingSource ? ' (' + esc(a.openingSource) + ')' : ''}</span></div>
     <div class="kpi"><span>Difference</span><b class="${b.diff ? 'warn' : ''}">${b.diff == null ? '—' : fmt(b.diff)}</b><span>${gaps.length ? gaps.length + ' balance gap' + (gaps.length > 1 ? 's' : '') + ' — a message may be missing' : 'Balance chain intact'}</span></div></div>
-   <details><summary class="small" style="cursor:pointer;font-weight:700">Edit · reconcile</summary><div class="f2">
+   <details ${ui.openAcct === a.id || ui.confirmDelAcct === a.id ? 'open' : ''}><summary class="small" style="cursor:pointer;font-weight:700">Edit · reconcile · delete</summary><div class="f2">
     <div><label>Name</label><input data-acct="name" data-id="${esc(a.id)}" value="${esc(a.name)}"></div>
     <div><label>Type</label><select data-acct="type" data-id="${esc(a.id)}">${['bank', 'wallet', 'cash', 'credit', 'other'].map(x => `<option ${a.type === x ? 'selected' : ''}>${x}</option>`).join('')}</select></div>
     <div><label>Currency</label><input data-acct="currency" data-id="${esc(a.id)}" value="${esc(a.currency)}"></div>
@@ -753,9 +753,14 @@ PAGES.accounts = () => `<div class="top"><h1>Accounts</h1></div>
     <div><label>Opening date</label><input type="date" data-acct="openingDate" data-id="${esc(a.id)}" value="${esc(a.openingDate || '')}"></div>
     <div><label>Ownership</label><select data-acct="owned" data-id="${esc(a.id)}"><option value="1" ${a.owned === true ? 'selected' : ''}>My account</option><option value="0" ${a.owned === false ? 'selected' : ''}>Not mine</option><option value="" ${a.owned == null ? 'selected' : ''}>Not confirmed</option></select></div>
     <div><label>Status</label><select data-acct="status" data-id="${esc(a.id)}"><option ${a.status === 'active' ? 'selected' : ''}>active</option><option ${a.status === 'closed' ? 'selected' : ''}>closed</option></select></div>
+    <div><label>Account number (shown masked; last 4 digits match bank SMS)</label><input data-acctnum="${esc(a.id)}" value="${esc(a.last4 ? '••••' + a.last4 : '')}" placeholder="type the full number to change it" autocomplete="off"></div>
     <div><label>Actual balance today (from bank)</label><div class="row" style="flex-wrap:nowrap"><input inputmode="decimal" id="rec-${esc(a.id)}"><button class="btn sm" data-act="reconcile" data-id="${esc(a.id)}">Reconcile</button></div></div></div>
     ${gaps.map(g => `<p class="small warn">Gap of ${fmt(g.gap)}: expected ${fmt(g.expected)} but the bank reported ${fmt(g.actual)} — check for a missing message between <a href="#" data-act="open" data-id="${esc(g.before)}">this</a> and <a href="#" data-act="open" data-id="${esc(g.after)}">this</a>.</p>`).join('')}
-    ${(a.reconciliations || []).slice(-3).map(r => `<p class="small mut">Reconciled ${esc(new Date(r.at).toLocaleDateString())}: actual ${fmt(r.actual)}, difference ${fmt(r.diff)}</p>`).join('')}</details></div>`;
+    ${(a.reconciliations || []).slice(-3).map(r => `<p class="small mut">Reconciled ${esc(new Date(r.at).toLocaleDateString())}: actual ${fmt(r.actual)}, difference ${fmt(r.diff)}</p>`).join('')}
+    <div class="pv" style="margin-top:12px"><b>Delete this account</b>
+     ${n ? `<p class="small" style="margin:4px 0">It has ${n} transaction${n > 1 ? 's' : ''}. Choose where they go:</p>
+       <select id="delmove-${esc(a.id)}"><option value="">Move them to…</option>${core.accounts().filter(x => x.id !== a.id).map(x => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}<option value="__delete__">Delete them too (cannot be undone)</option></select>` : '<p class="small mut" style="margin:4px 0">It has no transactions.</p>'}
+     <div class="row" style="margin-top:8px"><button class="btn sm danger" data-act="delAcct" data-id="${esc(a.id)}">${ui.confirmDelAcct === a.id ? 'Tap again to delete “' + esc(a.name) + '”' : 'Delete account'}</button></div></div></details></div>`;
 }).join('') || '<div class="card mut">Accounts are created automatically from your first SMS. You can also add cash or other accounts below.</div>'}
  <div class="card"><h2>Add an account</h2><form id="addAcct" class="f2">
   <div><label>Name</label><input name="name" required placeholder="Cash wallet"></div>
@@ -1002,6 +1007,17 @@ const ACT = {
   stmtImport: () => { stmtImport(); render(); }, stmtCancel: () => { ui.stmt = null; render(); },
   syncNow: () => { autoSync = true; syncInbox(true); },
   rotateKey: () => { if (!keyBusy) rotateKey(); },
+  delAcct: el => {
+    const id = el.dataset.id, sel = document.getElementById('delmove-' + id), choice = sel ? sel.value : (ui.delChoice || '');
+    ui.openAcct = id;
+    const n = core.accountTxs(id).length;
+    if (n && !choice) return toast('First choose where its transactions should go.');
+    if (ui.confirmDelAcct !== id) { ui.confirmDelAcct = id; ui.delChoice = choice; render(); const s2 = document.getElementById('delmove-' + id); if (s2) s2.value = choice; return; }
+    const r = core.deleteAccount(id, choice && choice !== '__delete__' ? choice : null, choice === '__delete__');
+    ui.confirmDelAcct = null;
+    toast(r.ok ? 'Account deleted' + (r.moved ? ' — ' + r.moved + ' transaction(s) moved' : r.deleted ? ' — ' + r.deleted + ' transaction(s) deleted' : '') + '.' : 'Not deleted: ' + r.reason);
+    render();
+  },
   processNow: async () => { try { await api('/process', { method: 'POST' }); await apiPull(); await apiRefreshStatus(); toast('Recorded.'); } catch (e) { toast('Could not record now: ' + e.message); } },
   loginMode: () => showLogin('login'), setupMode: () => showLogin('setup'),
   signOut: async () => { try { await api('/logout', { method: 'POST' }); } catch (e) { } mem.clear(); signOutLocal(); },
@@ -1028,7 +1044,10 @@ document.addEventListener('change', async e => {
     const mirror = core.addManual({ accountId: el.value, direction: t.direction === 'in' ? 'out' : 'in', amount: t.amount, date: t.date, time: t.time, description: 'Other side of transfer (added by you)', method: 'manual' });
     core.linkTransfer(t.id, mirror.id, true); core.confirmTx(t.id); core.confirmTx(mirror.id); toast('Recorded as an internal transfer.'); render();
   }
-  else if (d.acct) { let v = el.value; if (d.acct === 'openingBalance') v = v === '' ? null : parseFloat(v.replace(/,/g, '')); if (d.acct === 'owned') v = v === '' ? null : v === '1'; core.updateAccount(d.id, { [d.acct]: v }); render(); }
+  else if (d.act === 'moveTx' && el.value) { const t = core.moveTx(d.id, el.value); if (t) toast('Moved to ' + acctName(el.value) + '.'); refreshAfterEdit(d.id); }
+  else if (d.acctnum !== undefined) { ui.openAcct = d.acctnum; }
+  if (d.acctnum !== undefined) { const v = el.value.trim(); if (/^•+\d{4}$/.test(v)) return; core.setAccountNumber(d.acctnum, v); toast('Account number saved.'); render(); }
+  else if (d.acct) { ui.openAcct = d.id; let v = el.value; if (d.acct === 'openingBalance') v = v === '' ? null : parseFloat(v.replace(/,/g, '')); if (d.acct === 'owned') v = v === '' ? null : v === '1'; core.updateAccount(d.id, { [d.acct]: v }); render(); }
   else if (d.catname) { const c = core.categories(); c[d.catname][+d.i] = el.value.trim(); core.saveCategories(c); }
   else if (d.contact) { core.updateContact(d.key, { [d.contact]: d.contact === 'labels' ? el.value.split(',').map(x => x.trim()).filter(Boolean) : el.value }); render(); }
   else if (d.notif) { const st = core.settings(); st.notify[d.notif] = el.checked; core.saveSettings({ notify: st.notify }); }

@@ -208,6 +208,44 @@
     this.audit('account.updated', a.name + ': ' + Object.keys(patch).join(', '));
     return a;
   };
+  /* Account number: stored as given, shown masked; last 4 digits drive SMS matching. */
+  C.setAccountNumber = function (id, number) {
+    var a = this.s.get(id); if (!a) return null;
+    var digits = String(number || '').replace(/[^0-9]/g, '');
+    a.number = number ? String(number).trim() : null;
+    a.last4 = digits.length >= 4 ? digits.slice(-4) : null;
+    this.s.put(id, a);
+    this.audit('account.number', a.name + ': ending ' + (a.last4 || 'none'));
+    return a;
+  };
+  /* Moves one transaction to another account (audit-logged on the transaction). */
+  C.moveTx = function (txId, accountId) {
+    var tx = this.s.get(txId), to = this.s.get(accountId);
+    if (!tx || !to || tx.accountId === accountId) return null;
+    var from = this.s.get(tx.accountId);
+    this._change(tx, 'accountId', accountId);
+    if (tx.currency !== to.currency && tx.method === 'manual') tx.currency = to.currency;
+    this.s.put(txId, tx);
+    if (tx.transferId) {
+      var tr = this.s.get(tx.transferId);
+      if (tr) { if (tr.outTx === txId) tr.fromAccount = accountId; if (tr.inTx === txId) tr.toAccount = accountId; this.s.put(tr.id, tr); }
+    }
+    this.audit('tx.moved', txId + ': ' + (from ? from.name : '?') + ' → ' + to.name);
+    return tx;
+  };
+  /* Deletes an account. Its transactions must go somewhere: moved to another
+   * account (moveTo) or, only if the user explicitly asks, deleted with it. */
+  C.deleteAccount = function (id, moveTo, deleteTxs) {
+    var a = this.s.get(id); if (!a) return { ok: false, reason: 'not_found' };
+    var txs = this.accountTxs(id), self = this;
+    if (txs.length && !moveTo && !deleteTxs) return { ok: false, reason: 'has_transactions', count: txs.length };
+    if (moveTo === id) return { ok: false, reason: 'same_account' };
+    if (moveTo && !this.s.get(moveTo)) return { ok: false, reason: 'target_missing' };
+    txs.forEach(function (t) { if (moveTo) self.moveTx(t.id, moveTo); else self.deleteTx(t.id); });
+    this.s.del(id);
+    this.audit('account.deleted', a.name + (txs.length ? (moveTo ? ' — ' + txs.length + ' transaction(s) moved' : ' — ' + txs.length + ' transaction(s) deleted') : ''));
+    return { ok: true, moved: moveTo ? txs.length : 0, deleted: moveTo ? 0 : txs.length };
+  };
   C.addAccount = function (f) {
     var id = 'ac_' + uid();
     var ac = { id: id, name: f.name, provider: f.provider || 'manual', institution: f.institution || '', type: f.type || 'cash', number: f.number || null, last4: f.number ? String(f.number).replace(/\D/g, '').slice(-4) || null : null, holder: null, currency: f.currency || 'ETB', openingBalance: f.openingBalance == null || f.openingBalance === '' ? null : +f.openingBalance, openingDate: f.openingDate || ymd(this.now()), openingSource: 'entered', owned: true, status: 'active', collection: 'manual', createdAt: this.now().toISOString(), lastSync: null, reconciliations: [] };
