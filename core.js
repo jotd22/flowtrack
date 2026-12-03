@@ -175,11 +175,18 @@
 
   /* -------------------------------------------------------------- accounts */
   C.findOrCreateAccount = function (p) {
-    var accts = this.accounts().filter(function (a) { return a.provider === p.provider; });
+    var all = this.accounts().filter(function (a) { return a.status !== 'deleted'; });
+    var accts = all.filter(function (a) { return a.provider === p.provider; });
     var num = p.account.number && /\d{4}/.test(p.account.number.replace(/\D/g, '')) ? p.account.number : null;
     var last4 = p.account.last4;
     var hit = null;
     if (last4) hit = accts.filter(function (a) { return a.last4 === last4; })[0];
+    if (!hit && last4) {
+      // An account the user added by hand with the same last 4 digits is the same
+      // account: adopt it for this provider instead of creating a duplicate.
+      hit = all.filter(function (a) { return a.last4 === last4 && (a.provider === 'manual' || !a.provider); })[0] || null;
+      if (hit) { hit.provider = p.provider; if (!hit.institution) hit.institution = p.providerName; this.s.put(hit.id, hit); this.audit('account.linked', hit.name + ' now receives ' + p.providerName + ' messages'); }
+    }
     if (!hit && last4) {
       // An account first seen without a number gets its number now.
       var unnumbered = accts.filter(function (a) { return !a.last4; });

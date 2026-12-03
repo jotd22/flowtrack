@@ -165,15 +165,15 @@
   var telebirr = {
     id: 'telebirr', name: 'telebirr',
     detect: function (t) {
-      return /tele ?birr/i.test(t) || (/transaction number/i.test(t) && /current balance is ETB/i.test(t) && !/debit transaction|credited with|account 1\*/i.test(t));
+      return /tele ?birr|ethio ?telecom|E-Money/i.test(t) || (/transaction number/i.test(t) && /current\b[^.]{0,40}balance is ETB/i.test(t) && !/debit transaction|credited with|account 1\*/i.test(t));
     },
     parse: function (t) {
       var r = blank('telebirr', 'telebirr'), m;
       r.reference = first(t, /transaction number(?: is)?\s+([A-Z0-9]{6,14})/i);
-      r.balanceAfter = num(first(t, new RegExp('current balance is\\s*(?:ETB\\s*)?' + AMT, 'i')));
+      r.balanceAfter = num(first(t, new RegExp('current\\b[^.]{0,40}?balance is\\s*(?:ETB\\s*)?' + AMT, 'i')));
       var dt = findDateTime(t);
       if (dt) { r.date = dt.date; r.time = dt.time; r.dateSource = 'message'; }
-      r.account.holder = clean(first(t, /^\s*Dear\s+([^.,]+)[.,]/i));
+      r.account.holder = clean(first(t, /^\s*Dear\s+(.+?)(?:\s*[.,\n]|\s+(?:you|your)\b)/i));
 
       // Incoming: "You have received 8,000.00 by transaction number X on D from SRC to your telebirr Account N - NAME."
       m = new RegExp('received\\s+(?:ETB\\s*)?' + AMT + '[\\s\\S]*?\\bfrom\\s+(.+?)\\s+to your tele ?birr Account\\s+(\\d+)\\s*-\\s*(.+?)\\.\\s', 'i').exec(t + ' ');
@@ -222,8 +222,8 @@
 
       var fee = num(first(t, new RegExp('service (?:fee|charge)\\s*(?:is|of)?\\s*(?:ETB\\s*)?' + AMT, 'i')));
       addCharge(r, 'service_charge', 'Service fee', fee);
-      var vat = new RegExp('VAT\\s*(?:\\((\\d+)%\\))?\\s*(?:is|of)?\\s*(?:ETB\\s*)?' + AMT, 'i').exec(t);
-      if (vat) addCharge(r, 'vat', 'VAT', num(vat[2]), vat[1] ? +vat[1] : null);
+      var vat = new RegExp('(?:(\\d+)%\\s*)?VAT\\s*(?:\\((\\d+)%\\))?[^0-9]{0,40}?(?:is|of)\\s*(?:ETB\\s*)?' + AMT, 'i').exec(t);
+      if (vat) addCharge(r, 'vat', 'VAT', num(vat[3]), vat[1] ? +vat[1] : vat[2] ? +vat[2] : null);
       if (/refund/i.test(t)) r.type = 'refund';
       if (/revers/i.test(t)) r.type = 'reversal';
       return finalize(r, t);
@@ -253,9 +253,17 @@
     },
     parse: function (t) {
       var r = blank('cbe', 'Commercial Bank of Ethiopia'), m;
-      r.account.holder = clean(first(t, /^\s*Dear\s+([^.,]+)[.,]/i));
-      var acct = first(t, /\baccount\s*(?:no\.?|number)?\s*([0-9][0-9*xX]{3,})/i);
+      r.account.holder = clean(first(t, /^\s*Dear\s+(.+?)(?:\s*[.,\n]|\s+(?:you|your)\b)/i));
+      // Messages can name two accounts ("from account 1***1111 (Sender) to your
+      // account 1***5555"). Yours is the one after "your", or the "from" account
+      // when you transferred out; the other one belongs to the counterparty.
+      var ACC = '([0-9][0-9*xX]{3,})';
+      var acct = first(t, new RegExp('\\byour\\s+account\\s*(?:no\\.?|number)?\\s*' + ACC, 'i'));
+      if (!acct && /\b(transferred|sent|paid)\b/i.test(t)) acct = first(t, new RegExp('\\bfrom\\s+account\\s*' + ACC, 'i'));
+      if (!acct) acct = first(t, new RegExp('\\baccount\\s*(?:no\\.?|number)?\\s*' + ACC, 'i'));
       if (acct) { r.account.number = acct; var d = acct.replace(/[^0-9]/g, ''); r.account.last4 = d.length >= 4 ? d.slice(-4) : null; }
+      var other = new RegExp('\\b(from|to)\\s+account\\s*' + ACC + '\\s*\\(([^)]{2,80})\\)', 'i').exec(t);
+      if (other && other[2] !== acct) r.details.counterpartyAccount = other[2];
 
       var isDebit = /\bdebit(?:ed)?\b|transfer(?:r?ed)?\s+(?:ETB|[0-9])|withdraw/i.test(t);
       var isCredit = /\bcredit(?:ed)?\b|deposited|received/i.test(t) && !/debit/i.test(t);
@@ -268,6 +276,8 @@
       r.template = /debit transaction of/i.test(t) ? 'cbe.debit_transaction' :
         /credit transaction of/i.test(t) ? 'cbe.credit_transaction' :
         /has been (debited|credited)/i.test(t) ? 'cbe.account_debited_credited' :
+        /have received ETB[\s\S]*from account/i.test(t) ? 'cbe.received_from_account' :
+        /transferred ETB[\s\S]*from account/i.test(t) ? 'cbe.transferred_to_account' :
         /transfer/i.test(t) ? 'cbe.transfer' : 'cbe.generic';
 
       addCharge(r, 'service_charge', 'Service charge', num(first(t, new RegExp('(?:Service charge|S\\.?\\s?charge)\\s*(?:of)?\\s*(?:ETB\\s*)?' + AMT, 'i'))));
@@ -279,12 +289,17 @@
       r.total = num(first(t, new RegExp('total(?: debit| amount)?\\s*(?:of)?\\s*(?:ETB\\s*)?' + AMT, 'i')));
       r.balanceAfter = num(first(t, new RegExp('(?:current|available) balance (?:is|of)?\\s*(?:ETB\\s*)?' + AMT, 'i')));
       r.reference = first(t, /\b(FT[A-Z0-9]{8,})\b/) || first(t, /(?:Ref(?:erence)?\.?\s*(?:No\.?|number)?\s*[:#]?\s*|id=)([A-Z0-9]{8,})/i);
+      if (!r.reference) r.reference = first(t, /mbrec[ei]{2}pt\.cbe\.com\.et\/([A-Za-z0-9-]{8,})/i);
 
       var dt = findDateTime(t);
       if (dt) { r.date = dt.date; r.time = dt.time; r.dateSource = 'message'; }
 
       var NAME = '([A-Z][A-Za-z\'.]+(?:\\s+[A-Z][A-Za-z\'.]+){1,4})';
-      if (r.direction === 'out') {
+      if (other && other[3]) {
+        // The counterparty's name is given in brackets after their account.
+        setCounter(r, other[3]);
+        r.counterparty.account = other[2];
+      } else if (r.direction === 'out') {
         m = new RegExp('\\bto\\s+' + NAME, '').exec(t.replace(/to your account/ig, ''));
         if (m) setCounter(r, m[1]);
       } else if (r.direction === 'in') {
@@ -326,7 +341,7 @@
 
   function detectProvider(text) {
     // telebirr receipts that mention CBE as the source must go to telebirr.
-    if (/to your tele ?birr account|tele ?birr/i.test(text)) return telebirr;
+    if (/to your tele ?birr account|tele ?birr|ethio ?telecom|E-Money Account/i.test(text)) return telebirr;
     for (var i = 0; i < PROVIDERS.length; i++) if (PROVIDERS[i].detect(text)) return PROVIDERS[i];
     return generic;
   }
