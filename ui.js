@@ -663,7 +663,7 @@ function openTx(id) {
     ${t.charges.map(c => `<dt>${esc(c.label)}${c.rate ? ' (' + c.rate + '%)' : ''}</dt><dd>${money(c.amount, t.currency)}</dd>`).join('')}
     <dt>Total account movement</dt><dd><b>${t.total == null ? '—' : money(t.total, t.currency)}</b>${t.totalDerived ? ' <span class="small mut">(principal + charges)</span>' : ''}</dd>
     <dt>Balance after</dt><dd>${t.balanceAfter == null ? '—' : money(t.balanceAfter, t.currency)}</dd>
-    <dt>Date / time</dt><dd>${esc(t.date || '—')} ${esc(t.time || '')} ${t.dateSource === 'received' ? '<span class="small mut">(when received; not in message)</span>' : ''}</dd>
+    <dt>Date / time</dt><dd>${esc(t.date || '—')} ${esc(t.time || '')} ${t.dateSource === 'received' ? '<span class="small mut">(when received; not in message)</span>' : t.dateSource === 'balance' ? '<span class="small mut">(worked out from the balance; the SMS has no time)</span>' : ''}</dd>
     <dt>Reference</dt><dd>${esc(t.reference || '—')}</dd>
     <dt>Account</dt><dd><select data-act="moveTx" data-id="${esc(t.id)}" style="min-height:36px;padding:4px 8px">${core.accounts().map(a => `<option value="${esc(a.id)}" ${a.id === t.accountId ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></dd>
     ${t.counterpartyId ? `<dt>Merchant / recipient ID</dt><dd>${esc(t.counterpartyId)}</dd>` : ''}

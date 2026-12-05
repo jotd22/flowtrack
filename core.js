@@ -362,7 +362,10 @@
       var cand = this.transferCandidates(tx);
       if (cand.length) r.push({ code: 'transfer', label: 'Possible internal transfer', candidate: cand[0] });
       var cc = this.contact(tx.contactKey);
-      if (tx.originalSenderKnown === false && tx.direction === 'in' && (!cc || (cc.kind === 'institution' && !cc.displayName)) && !cand.length) r.push({ code: 'sender', label: 'Unknown sender (came via ' + (tx.intermediary ? tx.intermediary.name : 'a bank') + ')' });
+      // Money arrived from one of YOUR banks but that bank's SMS hasn't: say so plainly.
+      var ownSource = tx.intermediary && tx.intermediary.id && this.accounts().some(function (a) { return a.provider === tx.intermediary.id && a.owned === true; });
+      if (ownSource && !cand.length && tx.direction === 'in' && tx.originalSenderKnown === false) r.push({ code: 'missing_peer', label: 'If you sent this from your own ' + tx.intermediary.name + ' account, its SMS has not arrived — paste it from Messages (Add SMS) so both sides match' });
+      if (tx.originalSenderKnown === false && tx.direction === 'in' && (!cc || (cc.kind === 'institution' && !cc.displayName)) && !cand.length && !ownSource) r.push({ code: 'sender', label: 'Unknown sender (came via ' + (tx.intermediary ? tx.intermediary.name : 'a bank') + ')' });
       if (!tx.category && !cand.length) r.push({ code: 'category', label: 'Unclear category' });
       if (!tx.contactKey && tx.method !== 'manual' && tx.method !== 'statement') r.push({ code: 'counterparty', label: tx.direction === 'in' ? 'Unknown sender' : 'Unknown recipient' });
     }
@@ -512,6 +515,9 @@
       if (mv != null) { ac.openingBalance = r2(tx.balanceAfter - mv); ac.openingDate = tx.date; ac.openingSource = 'derived from first message'; }
     }
     this.s.put(ac.id, ac);
+
+    // Pasted later without a date in the message: place it by its balance.
+    if (tx.dateSource === 'received' && tx.method !== 'shortcut-live') this.placeByBalance(txId);
 
     // STEP 10: internal transfer matching
     var cands = this.transferCandidates(tx), linked = null;
@@ -669,6 +675,42 @@
     }
     this.audit('tx.reread', id + ': ' + (changed.join(', ') || 'no changes'));
     return { ok: true, changed: changed };
+  };
+  /* A message without its own date (CBE never sends one) that is pasted or
+   * imported later would otherwise sit at the paste time, out of order. The
+   * balance it states tells us where it belongs: right after the transaction
+   * that left exactly the balance it started from. Returns true if moved. */
+  C.placeByBalance = function (txId) {
+    var tx = this.s.get(txId); if (!tx || tx.balanceAfter == null || tx.dateSource === 'message') return false;
+    var mv = this.movement(tx); if (mv == null) return false;
+    var startBal = r2(tx.balanceAfter - mv), self = this;
+    var list = this.accountTxs(tx.accountId).filter(function (t) { return t.id !== tx.id; });
+    for (var i = 0; i < list.length; i++) {
+      var a = list[i];
+      if (a.balanceAfter == null || Math.abs(a.balanceAfter - startBal) > 0.011) continue;
+      // the next stated balance must follow on from this message's balance
+      var run = tx.balanceAfter, ok = false, j;
+      for (j = i + 1; j < list.length; j++) {
+        var m2 = self.movement(list[j]); if (m2 == null) break;
+        run = r2(run + m2);
+        if (list[j].balanceAfter != null) { ok = Math.abs(run - list[j].balanceAfter) <= 0.011; break; }
+      }
+      if (j >= list.length) return false; // already the latest: its own time is fine
+      if (!ok) continue;
+      var b = list[i + 1], when;
+      if (b && b.date === a.date && a.time && b.time) {
+        var s = function (t) { var p = t.split(':'); return (+p[0]) * 3600 + (+p[1]) * 60 + (+p[2] || 0); };
+        var mid = Math.floor((s(a.time) + s(b.time)) / 2);
+        when = { date: a.date, time: pad(Math.floor(mid / 3600)) + ':' + pad(Math.floor(mid / 60) % 60) + ':' + pad(mid % 60) };
+      } else when = { date: a.date, time: a.time || '00:00:00' };
+      if (when.date === tx.date && when.time === tx.time) return false;
+      this._change(tx, 'date', when.date); this._change(tx, 'time', when.time);
+      tx.dateSource = 'balance';
+      this.s.put(tx.id, tx);
+      this.audit('tx.placed', tx.id + ' placed at ' + when.date + ' ' + when.time + ' from its balance');
+      return true;
+    }
+    return false;
   };
   /* Accounts whose FLOWTRACK balance differs from the bank's latest stated balance. */
   C.balanceMismatches = function () {

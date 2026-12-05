@@ -41,8 +41,8 @@
     var m;
     m = /(\d{4})-(\d{2})-(\d{2})[ T]+(\d{1,2}:\d{2}(?::\d{2})?)?/.exec(text);
     if (m) return { date: m[1] + '-' + m[2] + '-' + m[3], time: normTime(m[4]) };
-    m = /\b(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\s*(?:at\s*)?(\d{1,2}:\d{2}(?::\d{2})?))?/.exec(text);
-    if (m) return { date: m[3] + '-' + pad(+m[2]) + '-' + pad(+m[1]), time: normTime(m[4]) };
+    m = /\b(\d{1,2})\/(\d{1,2})\/(\d{4}|\d{2})\b(?:\s*(?:at\s*)?(\d{1,2}:\d{2}(?::\d{2})?))?/.exec(text);
+    if (m) return { date: (m[3].length === 2 ? '20' + m[3] : m[3]) + '-' + pad(+m[2]) + '-' + pad(+m[1]), time: normTime(m[4]) };
     m = /\b(\d{1,2})[- ]([A-Za-z]{3})[a-z]*[- ,]+(\d{4})(?:\s*(?:at\s*)?(\d{1,2}:\d{2}(?::\d{2})?))?/.exec(text);
     if (m && MONTHS[m[2].toLowerCase()]) return { date: m[3] + '-' + pad(MONTHS[m[2].toLowerCase()]) + '-' + pad(+m[1]), time: normTime(m[4]) };
     return null;
@@ -183,6 +183,15 @@
         setSource(r, m[2]);
         r.account.number = m[3]; r.account.last4 = m[3].slice(-4); r.account.holder = clean(m[4]);
       }
+      // Refund: "As per your request for a refund, you have received amount of ETB 440.00 from Some Shop Plc -50001 on 05/12/26 14:57."
+      if (!r.template) {
+        m = new RegExp('received\\s+(?:an?\\s+)?amount of\\s+(?:ETB\\s*)?' + AMT + '\\s+from\\s+(.+?)\\s*-\\s*(\\d{3,})\\s+on\\b', 'i').exec(t);
+        if (m) {
+          r.template = 'telebirr.refund_received'; r.direction = 'in'; r.amount = num(m[1]); r.type = /refund/i.test(t) ? 'refund' : null;
+          r.counterparty = { name: titleCase(clean(m[2])), id: m[3], phone: null, account: null, kind: 'merchant' };
+          r.details.merchantId = m[3];
+        }
+      }
       // Incoming from a person: "You have received ETB 500.00 from Abebe Kebede(2519****1234) on ..."
       if (!r.template) {
         m = new RegExp('received\\s+(?:ETB\\s*)?' + AMT + '\\s+(?:ETB\\s*)?from\\s+(.+?)\\s*(?:\\(([0-9*]{6,})\\))?\\s+on\\b', 'i').exec(t);
@@ -200,6 +209,31 @@
           if (m[5]) r.details.plate = m[5];
           r.description = 'Paid for ' + r.details.goods + (m[5] ? ' (plate ' + m[5] + ')' : '');
           r.categoryHint = categoryHint(r.details.goods + (m[5] ? ' plate number' : ''));
+        }
+      }
+      // Merchant payment: "You have paid ETB 500.00 for service fee payment to 50001 - Some Shop Plc on ..."
+      //                   "You have paid ETB 769.99 for Service Fee from 500002 - SOME TRADING PLC on ..."
+      if (!r.template) {
+        m = new RegExp('paid\\s+(?:ETB\\s*)?' + AMT + '\\s+for\\s+(.+?)\\s+(?:to|from)\\s+(\\d{3,})\\s*-\\s*(.+?)\\s+on\\b', 'i').exec(t);
+        if (m) {
+          r.template = 'telebirr.merchant_payment';
+          r.direction = 'out'; r.amount = num(m[1]);
+          r.details.goods = clean(m[2]); r.details.merchantId = m[3];
+          r.counterparty = { name: titleCase(clean(m[4])), id: m[3], phone: null, account: null, kind: 'merchant' };
+          r.description = 'Paid for ' + r.details.goods;
+          r.categoryHint = categoryHint(r.details.goods);
+        }
+      }
+      // Package / airtime: "You have paid ETB 2,000.00 for package Monthly 30GB purchase made for 900000000 on ..."
+      if (!r.template) {
+        m = new RegExp('paid\\s+(?:ETB\\s*)?' + AMT + '\\s+for\\s+(package|air ?time)\\b(.*?)\\s+(?:purchase\\s+)?(?:made\\s+)?for\\s+(\\d{6,})\\s+on\\b', 'i').exec(t);
+        if (m) {
+          r.template = 'telebirr.package_purchase';
+          r.direction = 'out'; r.amount = num(m[1]);
+          r.details.goods = clean(m[2] + m[3]); r.details.forNumber = m[4];
+          r.counterparty = { name: 'Ethio telecom', id: null, phone: null, account: null, kind: 'merchant' };
+          r.description = 'Mobile ' + clean(m[2]).toLowerCase() + ' purchase';
+          r.categoryHint = 'Utilities';
         }
       }
       // Generic payment / transfer out: "You have paid ETB X to NAME" / "You have transferred ETB X to NAME (2519...)"
