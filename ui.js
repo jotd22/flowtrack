@@ -414,6 +414,7 @@ PAGES.dashboard = () => {
   <div class="banner" id="inboxStatus">${inboxLine()}</div>
   ${periodChips('period')}
   <div style="height:10px"></div>
+  ${(() => { const mm = core.balanceMismatches(); return mm.length ? `<a class="banner w" style="display:block;text-decoration:none" href="#accounts"><b>Balance check: ${mm.map(x => esc(x.account.name) + ' is ' + fmt(Math.abs(x.b.diff)) + (x.b.diff > 0 ? ' below' : ' above') + ' the bank').join(' · ')}</b> — tap to find and fix it.</a>` : ''; })()}
   ${rq.length ? `<a class="banner w" style="display:block;text-decoration:none" href="#review"><b>${rq.length} transaction${rq.length > 1 ? 's' : ''} need${rq.length > 1 ? '' : 's'} your review</b> — tap to resolve.</a>` : ''}
   <div class="hero"><div><div class="lbl">Net cash flow · income − expenses</div><div class="big">${s.net < 0 ? '−' : ''}${fmt(Math.abs(s.net))} <span style="font-size:.45em">ETB</span></div></div>
    <div class="lbl">Internal transfers excluded · bank charges included${s.unresolvedCount ? ` · ${s.unresolvedCount} with missing amount not counted` : ''}</div></div>
@@ -635,7 +636,10 @@ function txFilters(fixedDir) {
    <div><label>Status</label><select data-bind="txStatus"><option value="">All</option><option value="review" ${ui.txStatus === 'review' ? 'selected' : ''}>Needs review</option><option value="ok" ${ui.txStatus === 'ok' ? 'selected' : ''}>Recorded</option></select></div>
    <div><label>Sort</label><select data-bind="txSort">${[['date-desc', 'Newest first'], ['date-asc', 'Oldest first'], ['amount-desc', 'Largest amount'], ['amount-asc', 'Smallest amount']].map(([v, l]) => `<option value="${v}" ${ui.txSort === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div></div>`;
 }
-PAGES.transactions = () => { const list = filteredTxs(); return `<div class="top"><h1>Transactions</h1><span class="row"><button class="btn sm" data-act="exportTx" data-fmt="csv">Export CSV</button><button class="btn sm" data-act="exportTx" data-fmt="xlsx">Export Excel</button></span></div>${txFilters()}${txTable(list)}`; };
+PAGES.transactions = () => { const list = filteredTxs(), trash = core.trash(); return `<div class="top"><h1>Transactions</h1><span class="row"><button class="btn sm" data-act="exportTx" data-fmt="csv">Export CSV</button><button class="btn sm" data-act="exportTx" data-fmt="xlsx">Export Excel</button></span></div>${txFilters()}${txTable(list)}
+  <details class="card"${ui.showTrash ? ' open' : ''}><summary style="cursor:pointer;font-weight:700">Recently deleted · ${trash.length}</summary>
+   ${trash.length ? trash.slice(0, 50).map(x => { const t = x.tx, gone = !core.account(t.accountId); return `<div class="tx" style="cursor:default"><div><div class="who">${t.direction === 'in' ? '+' : '−'}${t.amount == null ? 'amount missing' : fmt(t.amount)} ${esc(t.currency || 'ETB')} · ${esc(t.counterpartyName || t.providerName || '')}</div><div class="meta">${esc(t.date || '')} · ${esc(x.accountName || '')}${gone ? ' (account deleted)' : ''} · deleted ${esc(new Date(x.at).toLocaleString())}</div></div>
+     <div class="row" style="justify-content:flex-end">${gone ? `<select id="rest-${esc(t.id)}" style="max-width:160px;min-height:36px;padding:4px 8px">${core.accounts().map(a => `<option value="${esc(a.id)}">${esc(a.name)}</option>`).join('')}</select>` : ''}<button class="btn sm" data-act="restore" data-id="${esc(t.id)}">Restore</button></div></div>`; }).join('') : '<p class="small mut">Nothing deleted. Deleted transactions stay here so you can put them back.</p>'}</details>`; };
 function dirPage(dir) {
   const list = filteredTxs(dir), s = core.summarize(list).ETB || { income: 0, expensePrincipal: 0, charges: 0 };
   const rows = dir === 'in' ? core.incomeByCategory(list) : core.expenseByCategory(list);
@@ -673,9 +677,12 @@ function openTx(id) {
     <div><label>Type</label><select data-act="type" data-id="${esc(t.id)}">${['income', 'expense', 'refund', 'reversal'].map(x => `<option ${t.type === x ? 'selected' : ''}>${x}</option>`).join('')}</select></div>` : ''}
     <div><label>Date</label><input type="date" data-act="date" data-id="${esc(t.id)}" value="${esc(t.date || '')}"></div>
     <div><label>Amount</label><input inputmode="decimal" data-act="amount" data-id="${esc(t.id)}" value="${t.amount == null ? '' : t.amount}"></div>
+    <div><label>Fees / charges</label><input inputmode="decimal" data-act="fees" data-id="${esc(t.id)}" value="${t.chargesTotal || ''}" placeholder="0.00"></div>
+    <div><label>Balance after (from the bank SMS)</label><input inputmode="decimal" data-act="balanceAfter" data-id="${esc(t.id)}" value="${t.balanceAfter == null ? '' : t.balanceAfter}"></div>
+    ${t.type !== 'transfer' ? `<div><label>${t.direction === 'in' ? 'Sender' : 'Recipient'}</label><input data-act="cpName" data-id="${esc(t.id)}" value="${esc(t.counterpartyName || '')}" placeholder="${esc(core.contactName(t))}"></div>` : ''}
     <div style="grid-column:1/-1"><label>Notes</label><input data-act="note" data-id="${esc(t.id)}" value="${esc(t.notes || '')}"></div>
    </div>
-   <div class="row" style="margin-top:12px">${t.status !== 'confirmed' ? `<button class="btn sm pri" data-act="confirm" data-id="${esc(t.id)}">Confirm</button>` : ''}${tr ? `<button class="btn sm" data-act="unlink" data-id="${esc(tr.id)}">Unlink transfer</button>` : ''}<button class="btn sm danger" data-act="del" data-id="${esc(t.id)}">${ui.confirmDel === t.id ? 'Tap again to delete' : 'Delete'}</button></div>
+   <div class="row" style="margin-top:12px">${t.status !== 'confirmed' ? `<button class="btn sm pri" data-act="confirm" data-id="${esc(t.id)}">Confirm</button>` : ''}${tr ? `<button class="btn sm" data-act="unlink" data-id="${esc(tr.id)}">Unlink transfer</button>` : ''}${t.rawId ? `<button class="btn sm" data-act="reread" data-id="${esc(t.id)}">Re-read original message</button>` : ''}<button class="btn sm danger" data-act="del" data-id="${esc(t.id)}">${ui.confirmDel === t.id ? 'Tap again to delete' : 'Delete'}</button></div>
    ${raw ? `<h3 style="margin-top:16px">Original message</h3><pre class="sms">${esc(raw.text)}</pre><div class="small mut">Received ${esc(new Date(raw.receivedAt).toLocaleString())} via ${esc(raw.method)}</div>` : ''}
    ${t.history && t.history.length ? `<h3 style="margin-top:16px">Audit history</h3><table><tbody>${t.history.slice().reverse().map(h => `<tr><td class="small">${esc(new Date(h.at).toLocaleString())}</td><td class="small">${esc(h.field)}: ${esc(JSON.stringify(h.from))} → ${esc(JSON.stringify(h.to))}</td></tr>`).join('')}</tbody></table>` : ''}`;
   $('#panel').dataset.id = id;
@@ -745,6 +752,11 @@ PAGES.accounts = () => `<div class="top"><h1>Accounts</h1></div>
    <div class="kpis" style="margin:10px 0 6px"><div class="kpi"><span>Bank-reported balance</span><b>${money(b.reported, a.currency)}</b><span>${esc(b.reportedAt || 'no balance in messages yet')}</span></div>
     <div class="kpi"><span>Calculated balance</span><b>${money(b.calculated, a.currency)}</b><span>opening ${money(a.openingBalance, a.currency)}${a.openingSource ? ' (' + esc(a.openingSource) + ')' : ''}</span></div>
     <div class="kpi"><span>Difference</span><b class="${b.diff ? 'warn' : ''}">${b.diff == null ? '—' : fmt(b.diff)}</b><span>${gaps.length ? gaps.length + ' balance gap' + (gaps.length > 1 ? 's' : '') + ' — a message may be missing' : 'Balance chain intact'}</span></div></div>
+   ${b.diff != null && Math.abs(b.diff) >= 0.01 ? `<div class="banner w"><b>FLOWTRACK is ${fmt(Math.abs(b.diff))} ${b.diff > 0 ? 'below' : 'above'} the bank.</b> Usually one of these:
+     <ul class="small" style="margin:6px 0;padding-left:18px"><li><b>A message is missing or was misread</b> — ${gaps.length ? 'the jump is between the two transactions linked below. ' : ''}open the transaction around that time and tap <b>Re-read original message</b>, fix the amount or fees, or add the missing one under <a href="#add">Add SMS</a>.</li>
+     <li><b>A transaction is on the wrong account</b> — open it and change <b>Account</b>.</li>
+     <li><b>The starting balance was wrong</b> — then tap the button below.</li></ul>
+     <div class="row"><button class="btn sm" data-act="acctTx" data-id="${esc(a.id)}">Show this account's transactions</button><button class="btn sm" data-act="matchOpening" data-id="${esc(a.id)}">${ui.confirmMatch === a.id ? 'Tap again: set opening to ' + fmt((a.openingBalance || 0) + b.diff) : 'Starting balance was wrong — fix it'}</button></div></div>` : ''}
    <details ${ui.openAcct === a.id || ui.confirmDelAcct === a.id ? 'open' : ''}><summary class="small" style="cursor:pointer;font-weight:700">Edit · reconcile · delete</summary><div class="f2">
     <div><label>Name</label><input data-acct="name" data-id="${esc(a.id)}" value="${esc(a.name)}"></div>
     <div><label>Type</label><select data-acct="type" data-id="${esc(a.id)}">${['bank', 'wallet', 'cash', 'credit', 'other'].map(x => `<option ${a.type === x ? 'selected' : ''}>${x}</option>`).join('')}</select></div>
@@ -1007,6 +1019,12 @@ const ACT = {
   stmtImport: () => { stmtImport(); render(); }, stmtCancel: () => { ui.stmt = null; render(); },
   syncNow: () => { autoSync = true; syncInbox(true); },
   rotateKey: () => { if (!keyBusy) rotateKey(); },
+  reread: el => { const r = core.reparseTx(el.dataset.id); const W = { amount: 'amount', charges: 'fees', total: 'total', balanceAfter: 'balance', accountId: 'account', counterpartyName: 'sender/recipient', reference: 'reference', direction: 'direction', date: 'date', time: 'time', provider: 'bank' };
+    const words = [...new Set(r.ok ? r.changed.map(f => W[f]).filter(Boolean) : [])];
+    toast(r.ok ? (words.length ? 'Re-read the original SMS — updated: ' + words.join(', ') + '.' : 'Re-read the original SMS — everything already matched.') : 'There is no original message to re-read.'); refreshAfterEdit(el.dataset.id); },
+  acctTx: el => { ui.txAcct = el.dataset.id; ui.period = 'all'; ui.txPage = 0; location.hash = '#transactions'; },
+  matchOpening: el => { const id = el.dataset.id; if (ui.confirmMatch !== id) { ui.confirmMatch = id; ui.openAcct = id; render(); return; } ui.confirmMatch = null; const v = core.matchOpeningToBank(id); toast(v == null ? 'No bank balance to match yet.' : 'Opening balance set to ' + fmt(v) + '. FLOWTRACK now matches the bank.'); render(); },
+  restore: el => { const id = el.dataset.id, sel = document.getElementById('rest-' + id); const r = core.restoreTx(id, sel ? sel.value : null); ui.showTrash = true; toast(r.ok ? 'Restored. It is in Needs review so you can check it.' : r.reason === 'account_missing' ? 'Choose an account to put it on.' : 'Could not restore: ' + r.reason); render(); },
   delAcct: el => {
     const id = el.dataset.id, sel = document.getElementById('delmove-' + id), choice = sel ? sel.value : (ui.delChoice || '');
     ui.openAcct = id;
@@ -1039,6 +1057,9 @@ document.addEventListener('change', async e => {
   else if (d.act === 'date' && el.value) { core.updateTx(d.id, { date: el.value, dateSource: 'entered' }); refreshAfterEdit(d.id); }
   else if (d.act === 'amount') { const v = parseFloat(el.value.replace(/,/g, '')); if (v > 0) { core.updateTx(d.id, { amount: Math.round(v * 100) / 100 }); refreshAfterEdit(d.id); } }
   else if (d.act === 'note') { core.updateTx(d.id, { notes: el.value }); }
+  else if (d.act === 'fees') { const v = el.value.trim() === '' ? 0 : parseFloat(el.value.replace(/,/g, '')); if (v >= 0) { core.setFees(d.id, v); toast('Fees saved.'); refreshAfterEdit(d.id); } }
+  else if (d.act === 'balanceAfter') { const v = el.value.trim() === '' ? null : parseFloat(el.value.replace(/,/g, '')); if (v === null || !isNaN(v)) { core.updateTx(d.id, { balanceAfter: v }); toast('Balance saved.'); refreshAfterEdit(d.id); } }
+  else if (d.act === 'cpName' && el.value.trim()) { core.setCounterparty(d.id, el.value); toast('Saved.'); refreshAfterEdit(d.id); }
   else if (d.act === 'markTransfer' && el.value) {
     const t = core.tx(d.id); if (t.amount == null) return toast('Set the amount first.');
     const mirror = core.addManual({ accountId: el.value, direction: t.direction === 'in' ? 'out' : 'in', amount: t.amount, date: t.date, time: t.time, description: 'Other side of transfer (added by you)', method: 'manual' });

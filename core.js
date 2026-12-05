@@ -586,9 +586,104 @@
   C.deleteTx = function (id) {
     var tx = this.s.get(id); if (!tx) return;
     if (tx.transferId) this.unlinkTransfer(tx.transferId);
+    tx = this.s.get(id);
+    // Keep a copy so it can be restored from "Recently deleted".
+    var trash = this.s.get('meta_trash') || { items: [] };
+    trash.items.unshift({ at: this.now().toISOString(), tx: tx, accountName: (this.s.get(tx.accountId) || {}).name || null });
+    trash.items = trash.items.slice(0, 100);
+    this.s.put('meta_trash', trash);
     this.s.del(id);
     if (tx.rawId) { var raw = this.s.get(tx.rawId); if (raw) { raw.status = 'deleted'; raw.txId = null; this.s.put(raw.id, raw); } }
     this.audit('tx.deleted', id + ' ' + tx.amount + ' ' + (tx.reference || ''));
+  };
+  C.trash = function () { return (this.s.get('meta_trash') || { items: [] }).items; };
+  /* Puts a deleted transaction back (onto another account if its own was deleted). */
+  C.restoreTx = function (txId, fallbackAccountId) {
+    var trash = this.s.get('meta_trash') || { items: [] };
+    var i = trash.items.findIndex(function (x) { return x.tx && x.tx.id === txId; });
+    if (i < 0) return { ok: false, reason: 'not_in_trash' };
+    var tx = trash.items[i].tx;
+    if (this.s.get(tx.id)) return { ok: false, reason: 'already_exists' };
+    if (!this.s.get(tx.accountId)) {
+      if (!fallbackAccountId || !this.s.get(fallbackAccountId)) return { ok: false, reason: 'account_missing' };
+      tx.accountId = fallbackAccountId;
+    }
+    tx.transferId = null; tx.transferPeer = null;
+    if (tx.type === 'transfer') tx.type = tx.direction === 'in' ? 'income' : 'expense';
+    tx.status = 'review';
+    tx.history = (tx.history || []).concat([{ at: this.now().toISOString(), field: 'restored', from: null, to: true }]);
+    this.s.put(tx.id, tx);
+    if (tx.rawId) { var raw = this.s.get(tx.rawId); if (raw) { raw.status = 'parsed'; raw.txId = tx.id; this.s.put(raw.id, raw); } }
+    trash.items.splice(i, 1); this.s.put('meta_trash', trash);
+    this.audit('tx.restored', tx.id + ' ' + tx.amount);
+    return { ok: true, tx: tx };
+  };
+  /* Sets the total fees on a transaction (replaces the itemised charges). */
+  C.setFees = function (id, fees) {
+    var tx = this.s.get(id); if (!tx) return null;
+    fees = r2(Math.max(0, +fees || 0));
+    this._change(tx, 'charges', fees ? [{ type: 'service_charge', label: 'Fees (entered by you)', amount: fees, rate: null }] : []);
+    tx.chargesTotal = fees;
+    if (tx.amount != null) tx.total = tx.direction === 'out' ? r2(tx.amount + fees) : tx.amount;
+    this.s.put(id, tx);
+    if (tx.transferId) { var tr = this.s.get(tx.transferId); if (tr && tr.outTx === id) { tr.fees = fees; tr.totalDebited = tx.total; this.s.put(tr.id, tr); } }
+    this.audit('tx.edited', id + ': fees ' + fees);
+    return tx;
+  };
+  /* Names the sender/recipient of one transaction (and remembers the contact). */
+  C.setCounterparty = function (id, name) {
+    var tx = this.s.get(id); if (!tx || !name) return null;
+    name = String(name).trim();
+    var key = 'n:' + slug(name);
+    this.touchContact(key, { counterparty: { name: name, kind: 'person' } });
+    this._change(tx, 'counterpartyName', name);
+    tx.contactKey = key; tx.counterpartyKind = 'person'; tx.originalSenderKnown = true;
+    this.s.put(id, tx);
+    return tx;
+  };
+  /* Re-reads a transaction's original SMS with the current reader and applies
+   * what changed. Keeps your category, notes and transfer link. */
+  C.reparseTx = function (id) {
+    var tx = this.s.get(id); if (!tx || !tx.rawId) return { ok: false, reason: 'no_message' };
+    var raw = this.s.get(tx.rawId); if (!raw || !raw.text) return { ok: false, reason: 'no_message' };
+    var p = P.parseMessage(raw.text, { receivedAt: raw.receivedAt });
+    var self = this, changed = [];
+    function set(field, val) { if (val === undefined) return; if (JSON.stringify(tx[field]) !== JSON.stringify(val)) { self._change(tx, field, val); changed.push(field); } }
+    set('provider', p.provider); set('providerName', p.providerName); set('template', p.template);
+    if (p.amount != null) set('amount', p.amount);
+    set('charges', p.charges); set('chargesTotal', p.chargesTotal);
+    if (p.total != null) set('total', p.total);
+    if (p.reference) set('reference', p.reference);
+    if (p.balanceAfter != null) set('balanceAfter', p.balanceAfter);
+    if (p.dateSource === 'message') { set('date', p.date); set('time', p.time); set('dateSource', 'message'); }
+    if (tx.type !== 'transfer') { if (p.direction) set('direction', p.direction); }
+    var ck = this.contactKeyFor(p);
+    if (ck && ck !== tx.contactKey) { this.touchContact(ck, p); set('contactKey', ck); set('counterpartyName', p.counterparty.name); set('counterpartyKind', p.counterparty.kind); }
+    set('intermediary', p.intermediary); set('originalSenderKnown', p.originalSenderKnown);
+    set('details', Object.assign({}, tx.details || {}, p.details || {}));
+    set('issues', p.issues); set('missing', p.missing); set('confidence', p.confidence);
+    this.s.put(id, tx);
+    if (p.account.last4) {
+      var acc = this.findOrCreateAccount(p).account;
+      if (acc && acc.id !== tx.accountId) { this.moveTx(id, acc.id); changed.push('accountId'); }
+    }
+    this.audit('tx.reread', id + ': ' + (changed.join(', ') || 'no changes'));
+    return { ok: true, changed: changed };
+  };
+  /* Accounts whose FLOWTRACK balance differs from the bank's latest stated balance. */
+  C.balanceMismatches = function () {
+    var self = this;
+    return this.accounts().map(function (a) { return { account: a, b: self.accountBalance(a), gaps: self.balanceChain(a.id) }; })
+      .filter(function (x) { return x.b.diff != null && Math.abs(x.b.diff) >= 0.01; });
+  };
+  /* Makes FLOWTRACK's balance equal the bank's by changing the opening balance
+   * (use when the starting figure was wrong, not when a message is missing). */
+  C.matchOpeningToBank = function (acId) {
+    var a = this.s.get(acId), b = this.accountBalance(a);
+    if (b.diff == null) return null;
+    var opening = r2((a.openingBalance || 0) + b.diff);
+    this.updateAccount(acId, { openingBalance: opening, openingSource: 'set so FLOWTRACK matches the bank' });
+    return opening;
   };
   C.dismissDuplicate = function (id) { var tx = this.s.get(id); if (!tx) return; this._change(tx, 'dupOf', null); this.s.put(id, tx); };
   C.purgeRawOlderThan = function (days) {
@@ -743,7 +838,7 @@
   C.exportAll = function () {
     var out = {};
     ['tx_', 'raw_', 'ac_', 'ct_', 'rl_', 'tr_'].forEach(function (p) { this.s.list(p).forEach(function (d) { out[d.id || d._id] = d; }); }, this);
-    ['meta_settings', 'meta_categories', 'meta_notifs', 'meta_audit'].forEach(function (k) { var v = this.s.get(k); if (v) out[k] = v; }, this);
+    ['meta_settings', 'meta_categories', 'meta_notifs', 'meta_audit', 'meta_trash'].forEach(function (k) { var v = this.s.get(k); if (v) out[k] = v; }, this);
     return { app: 'FLOWTRACK', version: 1, exportedAt: this.now().toISOString(), docs: out };
   };
   C.importAll = function (data) {
